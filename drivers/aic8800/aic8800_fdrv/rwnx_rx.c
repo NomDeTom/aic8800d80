@@ -778,6 +778,10 @@ static void handle_assoc_request(struct rwnx_vif *rwnx_vif,
  * @rxhdr: HW rx descriptor
  *
  * Forward the management frame to a given interface.
+ *
+ * A vif without a netdev (the P2P device) reaches this from rwnx_rx_mgmt_any()
+ * with cb_lock held, so nothing on that path may sleep. The FT event below is
+ * station-only and always has a netdev, so it runs outside the lock.
  */
 static void rwnx_rx_mgmt(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
                          struct sk_buff *skb,  struct hw_rxhdr *hw_rxhdr)
@@ -964,23 +968,49 @@ static void rwnx_rx_mgmt_any(struct rwnx_hw *rwnx_hw, struct sk_buff *skb,
                              struct hw_rxhdr *hw_rxhdr)
 {
     struct rwnx_vif *rwnx_vif;
+    struct net_device *ndevs[NX_VIRT_DEV_MAX];
     int vif_idx = hw_rxhdr->flags_vif_idx;
+    int n = 0, i;
 #ifdef CREATE_TRACE_POINTS
     trace_mgmt_rx(hw_rxhdr->phy_info.phy_prim20_freq, vif_idx,
                   hw_rxhdr->flags_sta_idx, (struct ieee80211_mgmt *)skb->data);
 #endif
 
+    /* Interface removal unlinks the vif under cb_lock, and a vif that leaves the list can be freed at
+     * once. Hold the lock for the walk and the by-index lookup, take a netdev reference for each
+     * netdev-backed vif, then deliver outside the lock because the delivery can sleep. A vif without
+     * a netdev (the P2P device) is delivered under the lock: it cannot reach the sleeping FT event. */
+    spin_lock_bh(&rwnx_hw->cb_lock);
+
     if (vif_idx == RWNX_INVALID_VIF) {
         list_for_each_entry(rwnx_vif, &rwnx_hw->vifs, list) {
             if (! rwnx_vif->up)
                 continue;
-            rwnx_rx_mgmt(rwnx_hw, rwnx_vif, skb, hw_rxhdr);
+            if (! rwnx_vif->ndev) {
+                rwnx_rx_mgmt(rwnx_hw, rwnx_vif, skb, hw_rxhdr);
+                continue;
+            }
+            if (n >= NX_VIRT_DEV_MAX)
+                break;
+            dev_hold(rwnx_vif->ndev);
+            ndevs[n++] = rwnx_vif->ndev;
         }
     } else {
         rwnx_vif = rwnx_rx_get_vif(rwnx_hw, vif_idx);
-        if (rwnx_vif)
+        if (rwnx_vif && !rwnx_vif->ndev) {
             rwnx_rx_mgmt(rwnx_hw, rwnx_vif, skb, hw_rxhdr);
+        } else if (rwnx_vif) {
+            dev_hold(rwnx_vif->ndev);
+            ndevs[n++] = rwnx_vif->ndev;
+        }
     }
+
+    spin_unlock_bh(&rwnx_hw->cb_lock);
+
+    for (i = 0; i < n; i++)
+        rwnx_rx_mgmt(rwnx_hw, netdev_priv(ndevs[i]), skb, hw_rxhdr);
+    for (i = 0; i < n; i++)
+        dev_put(ndevs[i]);
 
     dev_kfree_skb(skb);
 }
