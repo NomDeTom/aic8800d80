@@ -216,6 +216,12 @@ void aicwf_bus_deinit(struct device *dev)
     usb = bus_if->bus_priv.usb;
 	aicwf_usb_cancel_all_urbs(usb);//AIDEN
 
+    /* The receive thread walks the interfaces of every frame it finds queued. With an AP up there is
+     * always a broadcast frame waiting, so stop the thread and flush its queue while the platform, and
+     * the interfaces it owns, are still alive. */
+    if (usb->rx_priv)
+        aicwf_rx_deinit(usb->rx_priv);
+
     if(g_rwnx_plat && g_rwnx_plat->enabled){
         rwnx_platform_deinit(usb->rwnx_hw);
     }else{
@@ -250,9 +256,6 @@ void aicwf_bus_deinit(struct device *dev)
         kthread_stop(bus_if->bustx_thread);
         bus_if->bustx_thread = NULL;
     }
-
-    if (usb->rx_priv)
-        aicwf_rx_deinit(usb->rx_priv);
 
     rwnx_cmd_mgr_deinit(&usb->cmd_mgr);
 
@@ -579,6 +582,12 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
                 break;
             }
 
+            if (READ_ONCE(rx_priv->usbdev->bus_if->state) == BUS_DOWN_ST) {
+                aicwf_prealloc_rxbuff_free(buffer, &rx_priv->rxbuff_lock);
+                atomic_dec(&rx_priv->rx_cnt);
+                break;
+            }
+
             while(aicwf_another_ptk_1(buffer)) {
                 cnt++;
                 data = buffer->read;
@@ -662,6 +671,13 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
                 ASSERT_ERR(1);
                 break;
             }
+
+            if (READ_ONCE(rx_priv->usbdev->bus_if->state) == BUS_DOWN_ST) {
+                aicwf_prealloc_rxbuff_free(buffer, &rx_priv->rxbuff_lock);
+                atomic_dec(&rx_priv->rx_cnt);
+                break;
+            }
+
             data = buffer->data;
             pkt_len = (*data | (*(data + 1) << 8));
             //printk("p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
@@ -738,6 +754,13 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
                 ASSERT_ERR(1);
                 break;
             }
+
+            if (READ_ONCE(rx_priv->usbdev->bus_if->state) == BUS_DOWN_ST) {
+                aicwf_dev_skb_free(skb);
+                atomic_dec(&rx_priv->rx_cnt);
+                break;
+            }
+
             while(aicwf_another_ptk(skb)) {
                 cnt++;
                 if (cnt > 30) {
@@ -824,6 +847,13 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
                 ASSERT_ERR(1);
                 break;
             }
+
+            if (READ_ONCE(rx_priv->usbdev->bus_if->state) == BUS_DOWN_ST) {
+                aicwf_dev_skb_free(skb);
+                atomic_dec(&rx_priv->rx_cnt);
+                break;
+            }
+
             data = skb->data;
             pkt_len = (*skb->data | (*(skb->data + 1) << 8));
             //printk("p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
@@ -902,6 +932,13 @@ int aicwf_process_msg_rxframes(struct aicwf_rx_priv *rx_priv)
             txrx_err("skb_error\r\n");
             break;
         }
+
+        if (READ_ONCE(rx_priv->usbdev->bus_if->state) == BUS_DOWN_ST) {
+            aicwf_dev_skb_free(skb);
+            atomic_dec(&rx_priv->msg_rx_cnt);
+            break;
+        }
+
         data = skb->data;
         pkt_len = (*skb->data | (*(skb->data + 1) << 8));
         //printk("p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
