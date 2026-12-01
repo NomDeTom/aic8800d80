@@ -9228,6 +9228,14 @@ if((g_rwnx_plat->usbdev->chipid == PRODUCT_ID_AIC8801) ||
 #endif
     rwnx_hw->scanning = false;
     rwnx_hw->p2p_working = false;
+    /* Init the TX bottom half before any firmware message can schedule it; it only touches tx_lock
+     * and the TXQ hw queues, both initialised above. */
+    tasklet_init(&rwnx_hw->task, rwnx_task, (unsigned long)rwnx_hw);
+#ifndef AICWF_SDIO_SUPPORT
+    /* Messages may now be delivered: the tasklet and its TXQ queues exist and the command manager
+     * is up, so the rest of init receives every confirmation it waits for. */
+    smp_store_release(&rwnx_hw->usbdev->msg_ready, true);
+#endif
 	//init ic system
 	if((ret = rwnx_ic_system_init(rwnx_hw))){
 		goto err_lmac_reqs;
@@ -9362,8 +9370,6 @@ if((g_rwnx_plat->usbdev->chipid == PRODUCT_ID_AIC8801) ||
     wiphy->max_match_sets = SCAN_SSID_MAX;//16;
     wiphy->max_sched_scan_ie_len = 2048;
 #endif//CONFIG_SCHED_SCAN
-
-    tasklet_init(&rwnx_hw->task, rwnx_task, (unsigned long)rwnx_hw);
 
 	//init ic rf
 	if((ret = rwnx_ic_rf_init(rwnx_hw))){
