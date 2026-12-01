@@ -2504,6 +2504,10 @@ static int aicwf_usb_probe(struct usb_interface *intf, const struct usb_device_i
     spin_lock_init(&tx_priv->txdlock);
 #endif
 
+    smp_store_release(&usb_dev->platform_ready, false);
+    atomic_set(&usb_dev->rx_dropped_notready, 0);
+    smp_store_release(&usb_dev->msg_ready, false);
+    atomic_set(&usb_dev->msg_dropped_notready, 0);
     ret = aicwf_bus_init(0, dev);
     if (ret < 0) {
         AICWFDBG(LOGERROR, "aicwf_bus_init err %d\n", ret);
@@ -2762,6 +2766,9 @@ void aicwf_usb_exit(void)
         /* Stop the RX thread before the platform teardown; release rx_priv after it. */
         aicwf_bus_stop(usb->bus_if);
         aicwf_usb_cancel_all_urbs(usb);
+        /* Drop any further receive delivery before the platform starts going away. */
+        smp_store_release(&usb->platform_ready, false);
+        smp_store_release(&usb->msg_ready, false);
         if (usb->rx_priv)
             aicwf_rx_stop(usb->rx_priv);
         rwnx_platform_deinit(usb->rwnx_hw);

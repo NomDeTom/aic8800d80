@@ -149,6 +149,9 @@ int aicwf_rwnx_usb_platform_init(struct aic_usb_dev *usbdev)
     if (ret)
         rwnx_plat->deinit(rwnx_plat);
 #endif
+    /* rwnx_hw and its vifs exist only once rwnx_platform_init has returned 0. */
+    if (ret == 0)
+        smp_store_release(&usbdev->platform_ready, true);
     return ret;
 }
 
